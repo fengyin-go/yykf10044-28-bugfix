@@ -14,6 +14,10 @@ export type ModuleMeta = {
   entity: string
   desc: string
   fields: string[]
+  /** 筛选栏渲染的字段；缺省取 fields 前三项。 */
+  filterFields?: string[]
+  /** 登记弹窗里标记必填的字段；缺省取 fields 前三项（业务校验仍以 domain 为准）。 */
+  createRequiredFields?: string[]
   statuses: string[]
   actions: string[]
   actionTargets: Record<string, string>

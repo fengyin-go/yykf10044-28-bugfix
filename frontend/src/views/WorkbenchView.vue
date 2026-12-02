@@ -60,6 +60,24 @@
             >
               {{ action }}
             </button>
+            <template v-if="meta.key === 'fertilizer'">
+              <button
+                class="link companion-link"
+                type="button"
+                :data-testid="`action-${row.id}-申请苗床配套`"
+                @click="applyCompanion(row)"
+              >
+                申请苗床配套
+              </button>
+              <button
+                class="link companion-link"
+                type="button"
+                :data-testid="`action-${row.id}-配套核销结案`"
+                @click="closeCompanion(row)"
+              >
+                配套核销结案
+              </button>
+            </template>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -70,12 +88,18 @@
       </tbody>
     </table></div>
 
+    <p v-if="noticeMessage" class="notice-text" data-testid="workbench-notice">{{ noticeMessage }}</p>
+    <p v-if="errorMessage" class="error-text" data-testid="workbench-error">{{ errorMessage }}</p>
+
+    <WaterWorkflowPanel v-if="meta.key === 'water'" />
+    <FertilizerWorkflowPanel v-if="meta.key === 'fertilizer'" />
+
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
         <label v-for="field in meta.fields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="requiredFields.includes(field)" />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -94,24 +118,31 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import {
+  applyFertilizerCompanionCheck,
+  closeFertilizerCompanion,
   createEntry,
   downloadEntries,
   listEntries,
   moduleMeta,
   runAction as applyAction,
 } from '@/api/local-service'
+import { storageKey, subscribeRows } from '@/data/local-store'
 import type { EntryRow } from '@/data/types'
+import WaterWorkflowPanel from '@/components/WaterWorkflowPanel.vue'
+import FertilizerWorkflowPanel from '@/components/FertilizerWorkflowPanel.vue'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const noticeMessage = ref('')
 const filters = ref<Record<string, string>>({})
-const filterFields = meta.fields.slice(0, 3)
+const filterFields = meta.filterFields ?? meta.fields.slice(0, 3)
+const requiredFields = meta.createRequiredFields ?? meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
@@ -147,6 +178,7 @@ async function exportRows() {
 function openCreate() {
   createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
   errorMessage.value = ''
+  noticeMessage.value = ''
   showCreate.value = true
 }
 
@@ -167,12 +199,44 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  noticeMessage.value = ''
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
+    noticeMessage.value = result.message
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function applyCompanion(row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    const result = applyFertilizerCompanionCheck(Number(row.id))
+    if (!result.ok) throw new Error(result.message)
+    noticeMessage.value = result.message
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '配套核对失败'
+  }
+}
+
+async function closeCompanion(row: EntryRow) {
+  errorMessage.value = ''
+  noticeMessage.value = ''
+  try {
+    const result = closeFertilizerCompanion(Number(row.id))
+    if (!result.ok) {
+      await reload()
+      // reload 会清空错误条，核对不通过的结案原因要在刷新后仍可见。
+      errorMessage.value = result.message
+      return
+    }
+    noticeMessage.value = result.message
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '配套核销失败'
   }
 }
 
@@ -190,5 +254,45 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+// 其它标签页（如另一个手机标签上的施肥页面）写入后，本页列表即时刷新，
+// 重开列表更是直接读到合并后的最新数据。
+function onStorage(event: StorageEvent) {
+  if (event.key === storageKey()) {
+    void reload()
+  }
+}
+
+// 同一页面内的工作流面板（离线补传、配套核对）落盘后，主表也要跟着刷新。
+let unsubscribeRows: (() => void) | null = null
+
+onMounted(() => {
+  window.addEventListener('storage', onStorage)
+  unsubscribeRows = subscribeRows(() => {
+    void reload()
+  })
+  void reload()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('storage', onStorage)
+  unsubscribeRows?.()
+})
 </script>
+
+<style scoped>
+.notice-text {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid #9ec9b4;
+  background: #eef7f1;
+  color: #175849;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.companion-link {
+  color: #8a5a12;
+  font-weight: 600;
+}
+</style>
